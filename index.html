@@ -411,6 +411,7 @@
             </select>
             <select id="filtroMedico" class="hidden" onchange="filtrarTabla()"><option value="">Todos los m&#233;dicos</option></select>
             <select id="filtroAseguradora" onchange="filtrarTabla()"><option value="">Todas las aseguradoras</option></select>
+            <input type="text" id="filtroFolio" placeholder="Folio (ej. B216)" oninput="filtrarTabla()" autocomplete="off" title="Serie y folio de la factura o del complemento, como sale en el PDF" style="padding:9px 14px;border:1.5px solid var(--gray200);border-radius:10px;font-family:'Outfit',sans-serif;font-size:13px;color:var(--navy);outline:none;width:150px">
             <input type="text" id="filtroMonto" placeholder="Buscar por monto" oninput="filtrarTabla()" style="padding:9px 14px;border:1.5px solid var(--gray200);border-radius:10px;font-family:'Outfit',sans-serif;font-size:13px;color:var(--navy);outline:none;width:150px">
             <input type="text" id="filtroUuid" class="hidden" placeholder="Pega el UUID" oninput="filtrarTabla()">
             <select id="filtroEstado" onchange="filtrarTabla()">
@@ -1876,13 +1877,13 @@ function renderTabla(facturas, palabras) {
     var btnTimbrar = f.estado === 'POR FACTURAR' ? '<button class="btn btn-green btn-sm" onclick="timbrarFila(' + f.fila + ')" style="margin-left:6px">Timbrar</button>' : '';
     var puedeComp = f.estado === 'EN ESPERA DE TRANSFERENCIA' || f.estado === 'COMPLEMENTO PENDIENTE' || f.estado === 'TIMBRADO';
     var btnComp = puedeComp ? '<button class="btn btn-green btn-sm" onclick="abrirModalComplemento(' + f.fila + ')" style="margin-left:6px">Emitir complemento</button>' : '';
-    var puedeCancelarFactura = f.uuid && f.estado !== 'CANCELADO' && f.estado !== 'PAGO Y COMPLEMENTO COMPLETO';
+    var puedeCancelarFactura = f.uuid && f.estado !== 'CANCELADO';
     var btnCancelar = puedeCancelarFactura ? '<button class="btn btn-danger btn-sm" onclick="abrirModalCancelar(' + f.fila + ')" style="margin-left:6px">Cancelar</button>' : '';
     // Eliminar (ocultar del sistema y del portal): solo si no hay un CFDI vigente
     var puedeEliminar = (!f.uuid || f.estado === 'CANCELADO') && !f.uuidComp;
     var btnEliminar = puedeEliminar ? '<button class="btn btn-outline btn-sm" onclick="eliminarFactura(' + f.fila + ')" style="margin-left:6px;color:#B91C1C;border-color:#FECACA" title="Eliminar del sistema y del portal del médico">&#128465; Eliminar</button>' : '';
     return '<tr>' +
-      '<td class="m-fila" data-label="Fila" style="color:var(--gray400);font-size:12px">' + escapeHtml(f.fila) + '</td>' +
+      '<td class="m-fila" data-label="Folio" style="color:var(--gray400);font-size:12px;white-space:nowrap">' + escapeHtml((f.serie ? f.serie + ' ' : '') + f.fila) + '</td>' +
       '<td class="m-titulo" data-label="Médico" style="font-weight:500">' + escapeHtml(f.medico || '—') + '</td>' +
       '<td class="m-ancho" data-label="Aseguradora">' + escapeHtml(f.aseguradora || '—') + lineaCoincidencia(f, palabras) + '</td>' +
       '<td data-label="Monto"><span class="monto">' + monto + '</span></td>' +
@@ -1904,7 +1905,7 @@ function cambiarTipoFiltro() {
   filtrarTabla();
 }
 function limpiarFiltros() {
-  ['filtroTipo','filtroEstado','filtroMedico','filtroAseguradora','filtroUuid','filtroMonto','filtroTexto'].forEach(function(id) { document.getElementById(id).value = ''; });
+  ['filtroTipo','filtroEstado','filtroMedico','filtroAseguradora','filtroUuid','filtroMonto','filtroTexto','filtroFolio'].forEach(function(id) { document.getElementById(id).value = ''; });
   ['filtroMedico','filtroUuid'].forEach(function(id) { document.getElementById(id).classList.add('hidden'); });
   filtrarTabla();
 }
@@ -1929,6 +1930,9 @@ function filtrarTabla() {
   var uuid = document.getElementById('filtroUuid').value.toLowerCase().trim();
   var palabras = normalizarTexto(document.getElementById('filtroTexto').value).split(/\s+/).filter(Boolean);
   var monto = document.getElementById('filtroMonto').value.replace(/[$,\s]/g, '').trim();
+  // Folio: "B 216", "b216", "B-216" o solo "216". La factura y su complemento comparten serie y folio.
+  var folio = document.getElementById('filtroFolio').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  var folioSerie = (folio.match(/^[A-Z]+/) || [''])[0], folioNum = folio.slice(folioSerie.length);
   var filtradas = state.facturas.filter(function(f) {
     var matchTipo = true;
     if (tipo === 'medico') matchTipo = !medico || f.medico === medico;
@@ -1936,7 +1940,8 @@ function filtrarTabla() {
     var matchAseg = !aseguradora || f.aseguradora === aseguradora;
     var matchMonto = !monto || String(f.montoFinal || '').replace(/[$,\s]/g, '').includes(monto);
     var matchTexto = !palabras.length || palabras.every(function(p) { return textoBuscable(f).indexOf(p) !== -1; });
-    return matchTipo && matchAseg && matchMonto && matchTexto && (!estado || f.estado === estado);
+    var matchFolio = !folio || (String(f.fila) === folioNum && (!folioSerie || String(f.serie || '').toUpperCase() === folioSerie));
+    return matchTipo && matchAseg && matchMonto && matchTexto && matchFolio && (!estado || f.estado === estado);
   });
   // Orden: por número de fila (la fila más alta es la factura capturada más recientemente)
   var orden = document.getElementById('ordenFacturas').value === 'antiguas' ? 1 : -1;
@@ -2249,9 +2254,21 @@ function abrirModalCancelar(fila) {
   var f = state.facturas.find(function(x) { return x.fila === fila; });
   if (!f) return;
   filaCancelar = fila;
-  document.getElementById('cancelarInfo').innerHTML = '<strong>Aseguradora:</strong> ' + (f.aseguradora || '—') + '<br><strong>UUID factura:</strong> ' + (f.uuid ? f.uuid.substring(0, 24) + '…' : 'sin UUID') + '<br><strong>Estado:</strong> ' + (f.estado || '—');
-  var tieneComp = f.estado === 'COMPLEMENTO POR SUBIR' || f.estado === 'PAGO Y COMPLEMENTO COMPLETO' || f.uuidComp;
+  var folio = (f.serie ? f.serie + ' ' : '') + f.fila;
+  var tieneComp = Boolean(f.uuidComp);
+  document.getElementById('cancelarInfo').innerHTML =
+    '<strong>' + escapeHtml(f.medico || '') + '</strong> · ' + escapeHtml(f.aseguradora || '—') + '<br>' +
+    '<strong>Factura inicial</strong> ' + escapeHtml(folio) + ' · UUID ' + escapeHtml(f.uuid ? f.uuid.substring(0, 8) + '…' : 'sin UUID') +
+    (tieneComp ? '<br><strong>Complemento de pago</strong> ' + escapeHtml(folio) + ' · UUID ' + escapeHtml(f.uuidComp.substring(0, 8) + '…') : '') +
+    '<br><strong>Estado:</strong> ' + escapeHtml(f.estado || '—') +
+    (tieneComp ? '<div style="margin-top:10px;padding:8px 10px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;color:#92400E;">Esta factura ya tiene complemento. Elige qué quieres cancelar. Para cancelar la factura inicial, primero hay que cancelar el complemento.</div>' : '');
   document.getElementById('btnCancelarComp').style.display = tieneComp ? 'inline-flex' : 'none';
+  var bF = document.getElementById('btnCancelarFactura');
+  bF.disabled = tieneComp;
+  bF.title = tieneComp ? 'Primero cancela el complemento' : '';
+  bF.style.opacity = tieneComp ? '.45' : '';
+  bF.lastChild.textContent = 'Cancelar factura inicial';
+  var bC = document.getElementById('btnCancelarComp'); bC.lastChild.textContent = 'Cancelar complemento';
   document.getElementById('modalCancelar').classList.add('active');
 }
 
