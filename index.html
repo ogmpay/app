@@ -372,6 +372,15 @@
             <button type="button" class="btn btn-outline" onclick="agregarConcepto()">&#10133; Agregar concepto</button>
             <div class="conceptos-total" id="conceptosTotal"></div>
           </div>
+          <div id="descuentoBox" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px;padding:12px 14px;background:var(--gray50);border:1px dashed var(--gray200);border-radius:12px;font-size:13px;color:var(--gray600)">
+            <strong style="color:var(--navy)">Descuento por coaseguro / deducible</strong>
+            <input type="number" id="f-descValor" min="0" step="0.01" placeholder="0" oninput="actualizarTotalConceptos()" style="width:110px;padding:8px 10px;border:1.5px solid var(--gray200);border-radius:8px;font-family:'Outfit',sans-serif;font-size:13px;color:var(--navy)">
+            <select id="f-descTipo" onchange="actualizarTotalConceptos()" style="padding:8px 10px;border:1.5px solid var(--gray200);border-radius:8px;font-family:'Outfit',sans-serif;font-size:13px;color:var(--navy)">
+              <option value="pct">% de la carta</option>
+              <option value="monto">pesos ($)</option>
+            </select>
+            <span>Opcional. La parte que paga el paciente; sale como "Descuento" en la factura y la retención se calcula sobre lo que paga la aseguradora.</span>
+          </div>
 
           <br>
           <div style="display:flex;gap:12px;justify-content:flex-end;flex-wrap:wrap">
@@ -1782,17 +1791,33 @@ function leerConceptos() {
   });
 }
 
+// Descuento (coaseguro/deducible) por concepto: mismo cálculo que el servidor
+function descuentosConceptos(cs) {
+  var v = parseFloat((document.getElementById('f-descValor') || {}).value) || 0;
+  var tipo = (document.getElementById('f-descTipo') || {}).value || 'pct';
+  if (!(v > 0)) return cs.map(function() { return 0; });
+  var total = cs.reduce(function(s, c) { return s + c.monto; }, 0);
+  if (tipo === 'pct') return cs.map(function(c) { return Math.round(c.monto * v) / 100; });
+  var rep = 0;
+  return cs.map(function(c, i) {
+    var d = i === cs.length - 1 ? Math.round((v - rep) * 100) / 100 : (total ? Math.round(v * c.monto / total * 100) / 100 : 0);
+    rep += d; return d;
+  });
+}
 function actualizarTotalConceptos() {
   var cs = leerConceptos();
-  var total = cs.reduce(function(s, c) { return s + c.monto; }, 0);
+  var bruto = cs.reduce(function(s, c) { return s + c.monto; }, 0);
+  var ds = descuentosConceptos(cs);
+  var desc = ds.reduce(function(s, d) { return s + d; }, 0);
+  var total = bruto - desc;
   var fmt = function(n) { return '$' + n.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
-  var html = cs.length + (cs.length === 1 ? ' concepto' : ' conceptos') + ' · Total: <strong>' + fmt(total) + '</strong>';
+  var html = cs.length + (cs.length === 1 ? ' concepto' : ' conceptos') + (desc > 0 ? ' · Carta: ' + fmt(bruto) + ' · Descuento: −' + fmt(desc) + ' · Subtotal: <strong>' + fmt(total) + '</strong>' : ' · Total: <strong>' + fmt(total) + '</strong>');
   var em = typeof emisorSeleccionado === 'function' ? emisorSeleccionado() : null;
   var asegSel = document.getElementById('f-aseguradora');
   var esFisica = asegSel && asegSel.value === '__OTRO__';
   if (em && total > 0 && !esFisica) {
     var tasa = em.tasaIsr || tasaIsrDeRegimen(em.regimen);
-    var isr = cs.reduce(function(s, c) { return s + Math.round(c.monto * tasa * 100) / 100; }, 0);
+    var isr = cs.reduce(function(s, c, i) { return s + Math.round((c.monto - ds[i]) * tasa * 100) / 100; }, 0);
     html += ' · Retención ISR ' + (tasa * 100).toLocaleString('es-MX', { maximumFractionDigits: 2 }) + '%: ' + fmt(isr) + ' · Neto: <strong>' + fmt(total - isr) + '</strong>';
   }
   document.getElementById('conceptosTotal').innerHTML = html;
@@ -2130,11 +2155,19 @@ async function timbrarNueva() {
     cpAseguradora: cpRec,
     usoCfdi: document.getElementById('f-usoCfdi').value,
     conceptos: conceptos.map(function(c) { return { concepto: c.concepto, monto: c.monto }; }),
+    descuentoTipo: document.getElementById('f-descTipo').value,
+    descuentoValor: parseFloat(document.getElementById('f-descValor').value) || 0,
     // compatibilidad con el formato anterior
     concepto1: conceptos[0].concepto, monto1: conceptos[0].monto,
     concepto2: conceptos[1] ? conceptos[1].concepto : '', monto2: conceptos[1] ? conceptos[1].monto : 0
   };
-  if (conceptos.length > 1) {
+  var dsC = descuentosConceptos(conceptos), descC = dsC.reduce(function(s, d) { return s + d; }, 0);
+  if (descC > 0) {
+    var brutoC = conceptos.reduce(function(s, c) { return s + c.monto; }, 0);
+    var f2 = function(n) { return '$' + n.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+    if (descC >= brutoC) { toast('El descuento no puede ser igual o mayor que la carta', 'error'); return; }
+    if (!confirm('Carta ' + f2(brutoC) + ' − descuento ' + f2(descC) + ' = ' + f2(brutoC - descC) + ' (antes de la retención de ISR). ¿Continuar?')) return;
+  } else if (conceptos.length > 1) {
     var totalC = conceptos.reduce(function(s, c) { return s + c.monto; }, 0);
     if (!confirm('Se va a timbrar UNA factura con ' + conceptos.length + ' conceptos por un total de $' + totalC.toLocaleString('es-MX', { minimumFractionDigits: 2 }) + '. ¿Continuar?')) return;
   }
@@ -2156,6 +2189,8 @@ function limpiarFormulario() {
   document.getElementById('f-usoCfdi').value = 'G03';
   document.getElementById('f-regimenReceptor').value = '';
   document.getElementById('f-formaPago').value = '03';
+  document.getElementById('f-descValor').value = '';
+  document.getElementById('f-descTipo').value = 'pct';
   onAseguradoraChange();
   reiniciarConceptos();
 }
